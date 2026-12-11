@@ -46,11 +46,12 @@ software-testing/
 │   └── test-report.md                # 证据导向测试报告模板（含风险热力图与删行复核表）
 ├── scripts/
 │   ├── detect_project.py             # 确定性项目画像探测与风险等级建议（仅依赖 Python 标准库）
+│   ├── git_baseline.py               # 探测与验收共用的 Git 比较逻辑
 │   └── gate_check.py                 # 硬闸门：反作弊扫描 + 项目规则 + 删行检测 + 真实命令执行
 ├── examples/
 │   └── testing-rules.example.json    # 项目级 5 条高危上下文规则示例（可复制为 .testing-rules.json）
-└── tests/
-    └── test_scripts.py               # 本仓库脚本自测（python3 -m unittest 即可运行）
+├── .github/ci-base.sh                # 从 PR 或 push 事件确定比较基线
+└── tests/                            # 运行 python3 -m unittest discover -s tests -v
 ```
 
 ---
@@ -99,23 +100,31 @@ curl -L https://github.com/23e-63/software-testing-skill/archive/refs/heads/main
 
 ### 2. 在目标项目里使用探测与硬闸门脚本
 
-脚本仅依赖 Python 3.9+ 标准库，无需额外安装依赖：
+脚本使用 Python 3.9+ 标准库。合入验收还需要 Git、可读取的比较基线和目标项目的测试环境。使用能解析目标项目语法的 Python 运行扫描。
 
 ```bash
-# 第一步：探测项目技术栈、契约文档与建议风险等级 (L1/L2/L3)
-python3 ~/skills/software-testing/scripts/detect_project.py /path/to/your-repo --base main
-
-# 第二步：运行硬闸门（内置反作弊 + 项目 .testing-rules.json + 删行保护扫描 + 真实测试命令）
-python3 ~/skills/software-testing/scripts/gate_check.py \
-  --repo /path/to/your-repo \
-  --base main \
-  --strict-scan \
-  --cmd "pytest -q"
+repo=/path/to/your-repo
+skill=~/skills/software-testing
+# 本地审查分支时，使用目标分支与当前提交的共同祖先
+base=$(git -C "$repo" merge-base main HEAD) || exit 1
+python3 "$skill/scripts/detect_project.py" "$repo" --base "$base"
+python3 "$skill/scripts/gate_check.py" --repo "$repo" --base "$base" --cmd "pytest -q"
 ```
+
+将示例中的 `pytest -q` 替换为目标仓库的实际测试命令。探测结果的 `profile_evidence` 和 `runner_evidence` 列出触发识别的依赖、配置或源码路径。只审查本地未提交变更时，两条命令可以使用 `--base HEAD`。本仓库 CI 检出 PR 头提交，以它和事件中目标提交的共同祖先为基线。push 使用事件的 `before`，创建分支时使用空树。基线无法取得时 CI 失败。
+
+| 用途 | 调用 | 验收含义 |
+|---|---|---|
+| 合入验收（默认） | `gate_check.py --repo . --base <ref> --cmd "<测试命令>"` | 完成规则扫描、基线比较，所有命令成功且无 error 违规时，`gate_passed` 为 `true` |
+| 仅扫描 | `gate_check.py --repo . --scan-only` | 可用于无 Git 的源码目录。退出码 0 表示扫描成功且无 error，`gate_passed` 为 `null`。可加 `--base` 生成删行清单 |
+
+两种模式都用非零退出码报告失败，原有 `--strict-scan` 仍可传入。验收至少需要一条非空 `--cmd`，可以重复传入以逐条记录退出码；标准 `unittest` 摘要显示执行 0 项也会阻断。报告分别记录规则加载、扫描、比较和命令状态。`deleted_guard_lines` 包含全部待复核行，最终放行按 [放行标准](core/anti-cheating.md) 记录人工结论。
 
 ### 3. 为具体项目接入自定义高危规则
 
-复制 `examples/testing-rules.example.json` 到你的业务仓库根目录并重命名为 `.testing-rules.json`，按项目实际日志/ORM/密钥/安全规范裁剪规则，`gate_check.py` 会自动读取并在 `--strict-scan` 模式下阻断 `error` 级违规。
+把 `examples/testing-rules.example.json` 复制到目标仓库根目录的 `.testing-rules.json`，按项目实际规范裁剪。默认文件缺省时照常使用内置规则，报告标为 `not_configured`。已有文件损坏、规则格式错误或显式指定的 `--rules` 路径不存在，都会阻断检查。
+
+每条规则需要唯一的 `id` 和逐行匹配的正则 `pattern`。`severity` 可取 `error`（默认）或 `warn`，`extensions` 和 `exclude_paths` 是可选字符串数组。凭据类规则设置 `"sensitive": true`，报告会遮蔽匹配的整行，包括同一行的其他违规、删行片段、命令和输出摘要。旧版示例的密钥规则也会脱敏。测试命令应使用虚构数据，避免把真实凭据直接写入日志。
 
 ### 4. 运行本仓库自测
 

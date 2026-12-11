@@ -18,6 +18,7 @@
     },
     {
       "id": "no_hardcoded_secret_assignment",
+      "sensitive": true,
       "description": "禁止硬编码密钥或 Token",
       "severity": "error",
       "extensions": [".py", ".ts", ".js"],

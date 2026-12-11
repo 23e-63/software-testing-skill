@@ -5,15 +5,21 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.9", "3.11", "3.12"]
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -21,6 +27,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Run self-tests and hard gate
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          python3 scripts/detect_project.py .
-          python3 scripts/gate_check.py --repo . --strict-scan --cmd "python3 -m unittest discover -s tests -v"
+          base=$(bash .github/ci-base.sh "$GITHUB_EVENT_NAME" "$EVENT_BASE")
+          python3 scripts/detect_project.py . --base "$base"
+          python3 scripts/gate_check.py --repo . --base "$base" --cmd "python3 -m unittest discover -s tests -v"
