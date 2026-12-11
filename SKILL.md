@@ -1,0 +1,26 @@
+---
+name: software-testing
+description: 通用 AI 代码自动化测试与硬闸门体系。基于风险分级（L1/L2/L3），融合语义可信度、上下文一致性、生成逻辑鲁棒性与人机协作删行复核，按需加载 Python Web API、AI/RAG、前端 UI、算法优化四个专项 Profile 并输出带风险热力图的证据报告。与 superpowers 互补，专注提测验收与回归防线。
+---
+
+# Software Testing Skill
+
+## 何时触发
+- 功能实现、缺陷修复、AI 生成代码重构或人类二次修改后，准备审查/合并前；
+- 用户要求“做全面测试 / 鲁棒性压测 / 合入验收 / 搭回归防线”。
+
+## 强制执行流（按序执行，不得跳步）
+1. **确定性探测**：先运行 `python3 <skill_dir>/scripts/detect_project.py <repo_root>`（如比对分支加 `--base <ref>`），获取技术栈、项目契约文档路径、变更文件与建议风险等级（`L1/L2/L3`）。
+2. **风险分级路由**（不搞一刀切）：
+   - **L1 低风险**（纯工具函数 / 文案 / 局部样式）：静态检查 + 上下文规则快扫 + 关联单测；
+   - **L2 中风险**（常规接口 / 普通 UI / 非核心逻辑）：完整 5 阶段 + 边界/扰动测试 + 契约校验；
+   - **L3 高风险**（权限/隐私/资金/安全红线/核心算法求解器/DB 迁移/Prompt 红线）：全量鲁棒性 + 属性/差分测试 + **必做删行复核** + 必须人工评审。
+3. **按需加载规范**：必读 `core/workflow.md` 与 `core/anti-cheating.md`；**仅加载** `detect_project.py` 命中的 `profiles/*.md`；同时读取目标仓库自身的规范/契约文件（如 `AGENTS.md`、接口文档、`.testing-rules.json`）。
+4. **分层执行与压测**：先核语义与上下文一致性 → 再跑静态与废弃 API 检查 → 再执行单元/属性/集成/专项测试 → 针对 `git diff` 意图执行删行或性能复核。
+5. **硬闸门与热力图报告**：运行 `python3 <skill_dir>/scripts/gate_check.py ...`，严格按 `templates/test-report.md` 输出真实命令、退出码、删行复核结论与风险热力图。
+
+## Profile 按需路由
+- Python Web / API / ORM / DB → `profiles/python-web-api.md`
+- LLM / RAG / Prompt / Agent → `profiles/ai-rag-agent.md`
+- React / Vue / TS / HTML / CSS / E2E → `profiles/frontend-ui.md`
+- 路径规划 / 调度 / 图论 / 启发式 / 数值优化 → `profiles/algorithm-opt.md`

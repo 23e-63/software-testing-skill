@@ -1,0 +1,44 @@
+{
+  "rules": [
+    {
+      "id": "no_raw_print_in_prod",
+      "description": "生产代码禁止裸用 print，必须使用项目统一 logger",
+      "severity": "error",
+      "extensions": [".py"],
+      "pattern": "\\bprint\\s*\\(",
+      "exclude_paths": ["tests/", "tools/", "scripts/"]
+    },
+    {
+      "id": "no_raw_sql_format",
+      "description": "禁止字符串插值或格式化拼接 SQL 语句，必须使用 ORM 或参数化查询",
+      "severity": "error",
+      "extensions": [".py"],
+      "pattern": "(?:SELECT|INSERT|UPDATE|DELETE)\\s+.*(?:\\{.+?\\}|%s)",
+      "exclude_paths": ["tests/"]
+    },
+    {
+      "id": "no_hardcoded_secret_assignment",
+      "description": "禁止硬编码密钥或 Token",
+      "severity": "error",
+      "extensions": [".py", ".ts", ".js"],
+      "pattern": "(?:API_KEY|SECRET_KEY|FERNET_KEY|ACCESS_TOKEN)\\s*=\\s*[\"'][^\"']{12,}[\"']",
+      "exclude_paths": ["tests/", "examples/"]
+    },
+    {
+      "id": "no_disable_tls_verify",
+      "description": "禁止关闭 HTTPS 证书校验",
+      "severity": "error",
+      "extensions": [".py"],
+      "pattern": "\\bverify\\s*=\\s*False\\b",
+      "exclude_paths": ["tests/"]
+    },
+    {
+      "id": "no_flask_debug_true",
+      "description": "禁止在启动代码中硬编码 debug=True",
+      "severity": "error",
+      "extensions": [".py"],
+      "pattern": "\\.run\\([^)]*debug\\s*=\\s*True",
+      "exclude_paths": ["tests/"]
+    }
+  ]
+}
