@@ -57,18 +57,45 @@ software-testing/
 
 ## 快速开始
 
-### 1. 克隆并挂载为跨工具 Skill
+### 1. 下载并挂载为跨工具 Skill
+
+**方式 A：通用一键安装（推荐，支持 Codex / Claude Code / Antigravity 等）**
 
 ```bash
+npx skills add 23e-63/software-testing-skill
+```
+
+**方式 B：Git 克隆并软链挂载（不依赖 Node，方便 `git pull` 更新）**
+
+```bash
+# 下载到统一本地目录
 git clone https://github.com/23e-63/software-testing-skill.git ~/skills/software-testing
+
+# 按你使用的 AI 编程工具软链到对应全局 Skills 目录（可按需多选）：
+# Antigravity 全局
+mkdir -p ~/.gemini/config/skills && ln -s ~/skills/software-testing ~/.gemini/config/skills/software-testing
+
+# Codex 全局
+mkdir -p ~/.agents/skills && ln -s ~/skills/software-testing ~/.agents/skills/software-testing
+
+# Claude Code 全局
+mkdir -p ~/.claude/skills && ln -s ~/skills/software-testing ~/.claude/skills/software-testing
 ```
 
-按你使用的 AI 编程工具将 `~/skills/software-testing` 软链到对应全局 Skills 目录即可（各工具均自动发现 `SKILL.md`）：
+如果只想挂在**单个项目**里（团队共享），在项目根目录执行：
 
 ```bash
-# 示例（按实际工具的全局 skills 目录调整）
-ln -s ~/skills/software-testing ~/.agents/skills/software-testing
+git clone https://github.com/23e-63/software-testing-skill.git .agents/skills/software-testing
 ```
+
+**方式 C：无 Git 环境下载 ZIP**
+
+```bash
+curl -L https://github.com/23e-63/software-testing-skill/archive/refs/heads/main.zip -o software-testing-skill.zip && unzip software-testing-skill.zip
+```
+
+- 仓库主页：https://github.com/23e-63/software-testing-skill
+- `SKILL.md` 直链：https://raw.githubusercontent.com/23e-63/software-testing-skill/main/SKILL.md
 
 ### 2. 在目标项目里使用探测与硬闸门脚本
 
