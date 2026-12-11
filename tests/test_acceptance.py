@@ -90,19 +90,89 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(report["gate_passed"])
         self.assertEqual(report.get("rules_status"), "not_configured")
         self.assertEqual(report["command_status"], "passed")
-        fail = self.gate(1, "--cmd", self.command, "--cmd", "exit 7")
+        fail = self.gate(1, "--cmd", self.command, "--cmd", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]))
         self.assertEqual(fail["command_status"], "failed")
         self.assertEqual([c["exit_code"] for c in fail["commands"]], [0, 7])
 
     def test_unittest_empty_discovery_blocks_acceptance(self):
-        args = [sys.executable, "-m", "unittest", "discover"]
-        native = subprocess.run(args, cwd=self.repo, capture_output=True)
-        for redirect in ("", " 2>&1"):
-            with self.subTest(redirect=redirect):
-                report = self.gate(1, "--cmd", shlex.join(args) + redirect)
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream):
+                code = ("import sys, unittest; "
+                        f"unittest.TextTestRunner(stream=sys.{stream}).run(unittest.TestSuite())")
+                args = [sys.executable, "-c", code]
+                report = self.gate(1, "--cmd", shlex.join(args))
                 self.assertEqual(report["command_status"], "failed")
-                self.assertEqual(report["commands"][0]["exit_code"], native.returncode)
+                self.assertEqual(report["commands"][0]["exit_code"], 0)
                 self.assertIn("evidence_error", report["commands"][0])
+
+    def test_command_arguments_stay_literal(self):
+        code = "import sys; print(repr(sys.argv[1:]))"
+        args = [sys.executable, "-c", code, "suite name", "a;b", ">"]
+        report = self.gate(0, "--include-details", "--cmd", shlex.join(args) + " $SUITE_LABEL")
+        self.assertEqual(report["commands"][0]["output_tail"], repr(args[3:] + ["$SUITE_LABEL"]))
+
+    def test_compound_commands_require_separate_entries(self):
+        report = self.gate(1, "--cmd", self.command, "--cmd", self.command + " && " + self.command)
+        self.assertFalse(report["gate_passed"])
+        self.assertEqual(report["commands"], [])
+
+    def test_default_report_keeps_locations_counts_and_status_only(self):
+        marker = "fixture-private-note"
+        source = self.repo / "service.py"
+        source.write_text("def active():\n    return True  # " + marker + "\n")
+        self.git("add", "service.py")
+        self.git("commit", "-qm", "baseline")
+        source.write_text("assert " + "True  # " + marker + "\n")
+        (self.repo / "test_sample.py").write_text(
+            "import unittest\nclass Sample(unittest.TestCase):\n    def test_ok(self):\n"
+            "        print('" + marker + "')\n")
+        cmd = shlex.join([sys.executable, "-m", "unittest", "discover"])
+        report = self.gate(1, "--cmd", cmd, "--cmd", "echo " + marker)
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(report["evidence_trust"], "untrusted_project_data")
+        self.assertEqual(report["findings"][0]["line"], 1)
+        self.assertEqual(report["deleted_guard_lines"][0]["old_line"], 2)
+        self.assertEqual(report["commands"][0]["unittest_counts"], [1])
+        self.assertEqual([c["exit_code"] for c in report["commands"]], [0, 0])
+
+    def test_detailed_mode_masks_common_assignments_without_project_rules(self):
+        marker = "fixture-value-for-qa"
+        old_line = f"API_KEY = '{marker}'  # return\n"
+        source = self.repo / "service.py"
+        source.write_text(old_line)
+        self.git("add", "service.py")
+        self.git("commit", "-qm", "baseline")
+        source.write_text(f"assert True  # SECRET_KEY='{marker}'\n")
+        report = self.gate(1, "--include-details", "--cmd", 'echo "API_KEY=' + marker + '"')
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(report["findings"][0]["snippet"], "[REDACTED]")
+        self.assertEqual(report["deleted_guard_lines"][0]["snippet"], "[REDACTED]")
+        self.assertEqual(report["commands"][0]["output_tail"], "[REDACTED]")
+
+    def test_internal_file_link_preserves_project_detection(self):
+        source = self.repo / "suite"
+        source.write_text("import unittest\n")
+        (self.repo / "test_project.py").symlink_to(source)
+        report = detect_project.detect(self.repo)
+        self.assertEqual(report["test_runners"], ["unittest"])
+
+    def test_unavailable_program_records_failure_without_echoing_arguments(self):
+        result = self.gate(1, "--cmd", "missing-program-for-qa fixture-private-note")
+        self.assertEqual(result["command_status"], "failed")
+        self.assertIsNone(result["commands"][0]["exit_code"])
+        self.assertNotIn("fixture-private-note", json.dumps(result))
+
+    def test_default_scan_and_detection_stay_within_repo(self):
+        with tempfile.TemporaryDirectory() as other:
+            sample = Path(other) / "sample.py"
+            sample.write_text("import unittest\nassert " + "True\n")
+            (self.repo / "test_sample.py").symlink_to(sample)
+            self.assertEqual(self.gate(0, "--scan-only")["findings"], [])
+            self.assertEqual(detect_project.detect(self.repo)["test_runners"], [])
+            config = Path(other) / "qa.json"
+            config.write_text('{"rules":[]}')
+            (self.repo / ".testing-rules.json").symlink_to(config)
+            self.assertEqual(self.gate(1, "--scan-only")["rules_status"], "failed")
 
     def test_invalid_rules_fail_with_structured_status(self):
         config = self.repo / ".testing-rules.json"
@@ -150,7 +220,7 @@ class AcceptanceTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "synthetic input")
         app.write_text(f"API_KEY = '{new}'; print(1)\nPRIVATE = '{new}'\n")
-        result = self.cli("--cmd", f'echo "PRIVATE = {new}"')
+        result = self.cli("--include-details", "--cmd", f'echo "PRIVATE = {new}"')
         self.assertEqual(result.returncode, 1)
         report = json.loads(result.stdout)
         self.assertEqual({f["rule"] for f in report["findings"]},

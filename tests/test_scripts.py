@@ -89,7 +89,7 @@ class TestGateCheck(unittest.TestCase):
             # 模拟重构误删权限检查行
             target.write_text("def delete_doc(user, doc):\n    return True\n", encoding="utf-8")
 
-            deleted = gate_check.scan_deleted_guard_lines(repo, None)
+            deleted = gate_check.scan_deleted_guard_lines(repo, None, include_details=True)
             snippets = [d["snippet"] for d in deleted]
             self.assertTrue(any("user_id" in s for s in snippets), f"未检出被删权限行: {deleted}")
             self.assertTrue(any("PermissionError" in s for s in snippets), f"未检出被删异常行: {deleted}")

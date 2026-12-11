@@ -11,6 +11,8 @@
 6. **反偷懒项**：禁止用固定 `waitForTimeout` 掩盖竞态；失败用例必须保留截图或 trace。
 
 ## 常用命令
-- `npm run lint && npx tsc --noEmit`
-- `npx vitest run`（或 `npm test`）
-- `npx playwright test --reporter=list`
+按仓库已安装的依赖和已审阅的 scripts 选择对应命令。缺少工具时记录待安装项。
+
+- `npm run lint` 和 `./node_modules/.bin/tsc --noEmit` 分别执行
+- `./node_modules/.bin/vitest run`（或 `npm test`）
+- `./node_modules/.bin/playwright test --reporter=list`

@@ -11,13 +11,11 @@ from pathlib import Path
 
 if __package__:
     from .git_baseline import baseline_diff
+    from .repo_files import repo_files
 else:
     from git_baseline import baseline_diff
+    from repo_files import repo_files
 
-IGNORE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__",
-    "dist", "build", ".pytest_cache", ".ruff_cache", ".mypy_cache",
-}
 
 L3_PATH_KEYWORDS = (
     "auth", "login", "admin", "permission", "security", "safety", "encrypt",
@@ -192,13 +190,7 @@ def detect(root: Path, base_ref: str | None = None) -> dict:
     root = root.resolve()
     if not root.is_dir():
         raise ValueError("目标仓库目录不存在")
-    files: list[Path] = []
-    for p in root.rglob("*"):
-        if any(part in IGNORE_DIRS for part in p.relative_to(root).parts):
-            continue
-        if p.is_file():
-            files.append(p)
-
+    files = list(repo_files(root, root))
     suffixes = {p.suffix.lower() for p in files}
     rel_paths = sorted(p.relative_to(root).as_posix() for p in files)
 
@@ -232,6 +224,7 @@ def detect(root: Path, base_ref: str | None = None) -> dict:
 
     return {
         "repo_root": str(root),
+        "evidence_trust": "untrusted_project_data",
         "languages": languages,
         "detected_profiles": sorted(profiles),
         "profile_evidence": profiles,

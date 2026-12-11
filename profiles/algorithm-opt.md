@@ -13,4 +13,4 @@
 
 ## 常用命令
 - Python：`pytest -q <algo_tests> --hypothesis-seed=20261210`
-- C++：`cmake --build build && ctest --test-dir build --output-on-failure`
+- C++：依次执行 `cmake --build build` 和 `ctest --test-dir build --output-on-failure`，构建成功后运行测试

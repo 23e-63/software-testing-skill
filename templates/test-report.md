@@ -20,7 +20,7 @@
 ## 2. 真实执行命令与硬闸门结果
 
 - 闸门模式与结果：`<mode / gate_passed / 退出码>`
-- 执行状态：`<rules_status / scan_status / diff_status / command_status>`。记录实际基线与失败原因。
+- 执行状态：`<rules_status / scan_status / diff_status / command_status>`。记录实际基线与失败原因。按命令序号关联调用方实际使用的命令，引用输出前核对敏感信息。
 
 | 阶段 | 实际命令 | 环境（Stub/Live） | 退出码 | 耗时 | 实际执行数与关键结果 |
 |---|---|---|---:|---:|---|

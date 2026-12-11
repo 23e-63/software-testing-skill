@@ -6,6 +6,7 @@ import argparse
 import ast
 import json
 import re
+import shlex
 import subprocess
 import time
 import tokenize
@@ -14,13 +15,11 @@ from pathlib import Path
 
 if __package__:
     from .git_baseline import baseline_diff
+    from .repo_files import in_repo_file, repo_files
 else:
     from git_baseline import baseline_diff
+    from repo_files import in_repo_file, repo_files
 
-IGNORE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__",
-    "dist", "build", ".pytest_cache", ".ruff_cache", ".mypy_cache",
-}
 
 # Python 结构用 AST 检查；项目自定义规则和前端信号按行匹配。
 PYTHON_RULES = {"bare_except", "silent_except_pass", "placeholder_assert_true", "dangerous_eval"}
@@ -34,9 +33,17 @@ GUARD_LINE_PATTERN = re.compile(
     r"permission|assess_risk|encrypt|user_id|timeout|max_iter|limit)\b"
 )
 
+# Mask common credential assignments even without project-specific detection rules.
+CREDENTIAL_LINE = re.compile(
+    r"""\b(?:api[_-]?key|secret[_-]?key|fernet[_-]?key|access[_-]?token|password|authorization)"""
+    r"""\b['"]?\s*[:=]""", re.IGNORECASE,
+)
+
 
 def load_project_rules(repo: Path, rules_path: str | None) -> list[dict]:
     candidate = Path(rules_path) if rules_path is not None else repo / ".testing-rules.json"
+    if rules_path is None and candidate.is_symlink() and not in_repo_file(candidate, repo):
+        raise ValueError("默认规则文件必须指向仓库内可扫描的普通文件")
     try:
         data = json.loads(candidate.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -78,7 +85,9 @@ def sensitive_patterns(rules: list[dict]) -> list[re.Pattern]:
 
 
 def redact_line(line: str, sensitive: Sequence[re.Pattern]) -> str:
-    return "[REDACTED]" if any(p.search(line) for p in sensitive) else line
+    if CREDENTIAL_LINE.search(line) or any(p.search(line) for p in sensitive):
+        return "[REDACTED]"
+    return line
 
 
 def python_findings(source: str) -> Iterator[tuple[int, str]]:
@@ -105,9 +114,7 @@ def python_findings(source: str) -> Iterator[tuple[int, str]]:
                 yield node.lineno, "dangerous_eval"
 
 
-def scan_rules(scan_root: Path, repo_root: Path, rules: list[dict]) -> list[dict]:
-    if not scan_root.is_dir() or not scan_root.is_relative_to(repo_root):
-        raise ValueError("扫描目录必须为仓库内的现有目录")
+def scan_rules(scan_root: Path, repo_root: Path, rules: list[dict], *, include_details: bool = False) -> list[dict]:
     ast_rules = PYTHON_RULES.intersection(r["id"] for r in rules)
     compiled = [
         (r, re.compile(r["pattern"]), {ext.lower() for ext in r.get("extensions", [])},
@@ -116,10 +123,8 @@ def scan_rules(scan_root: Path, repo_root: Path, rules: list[dict]) -> list[dict
     ]
     sensitive = sensitive_patterns(rules)
     findings = []
-    for path in sorted(scan_root.rglob("*")):
+    for path in repo_files(repo_root, scan_root):
         relative = path.relative_to(repo_root)
-        if any(part in IGNORE_DIRS for part in relative.parts) or not path.is_file():
-            continue
         ext = path.suffix.lower()
         rel = relative.as_posix()
         active = [(r, regex) for r, regex, extensions, excludes in compiled
@@ -141,13 +146,15 @@ def scan_rules(scan_root: Path, repo_root: Path, rules: list[dict]) -> list[dict
             hits.extend((lineno, r["id"], r.get("severity", "error"))
                         for r, pattern in active if pattern.search(line))
         for lineno, rule, severity in sorted(hits):
-            snippet = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
-            findings.append({"file": rel, "line": lineno, "rule": rule, "severity": severity,
-                             "snippet": redact_line(snippet, sensitive).strip()[:120]})
+            finding = {"file": rel, "line": lineno, "rule": rule, "severity": severity}
+            if include_details:
+                snippet = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+                finding["snippet"] = redact_line(snippet, sensitive).strip()[:120]
+            findings.append(finding)
     return findings
 
 
-def scan_deleted_guard_lines(repo: Path, base_ref: str | None, sensitive=()) -> list[dict]:
+def scan_deleted_guard_lines(repo: Path, base_ref: str | None, sensitive=(), *, include_details: bool = False) -> list[dict]:
     diff = baseline_diff(repo, "HEAD" if base_ref is None else base_ref, "-U0", "--src-prefix=a/", "--dst-prefix=b/")
     deleted_guards = []
     cur_file = ""
@@ -166,29 +173,51 @@ def scan_deleted_guard_lines(repo: Path, base_ref: str | None, sensitive=()) -> 
         elif old_line is not None and raw.startswith("-"):
             code = raw[1:]
             if GUARD_LINE_PATTERN.search(code):
-                deleted_guards.append({"file": cur_file, "old_line": old_line,
-                                       "snippet": redact_line(code, sensitive).strip()[:120]})
+                guard = {"file": cur_file, "old_line": old_line}
+                if include_details:
+                    guard["snippet"] = redact_line(code, sensitive).strip()[:120]
+                deleted_guards.append(guard)
             old_line += 1
         elif old_line is not None and raw.startswith(" "):
             old_line += 1
     return deleted_guards
 
 
-def run_commands(commands: list[str], cwd: Path, sensitive=()) -> list[dict]:
+def command_argv(command: str) -> list[str]:
+    argv = shlex.split(command)
+    if not argv or not argv[0]:
+        raise ValueError("验收至少需要一条非空 --cmd")
+    # Diagnose old shell recipes without treating quoted or escaped punctuation as an operator.
+    unquoted = re.sub(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", "", command, flags=re.DOTALL)
+    if any(char in unquoted for char in ";&|<>\r\n"):
+        raise ValueError("--cmd 只接受一个程序及其参数。请用多条 --cmd 分别执行测试。")
+    return argv
+
+
+def run_commands(commands: list[str], cwd: Path, sensitive=(), *, include_details: bool = False) -> list[dict]:
+    arglists = [command_argv(command) for command in commands]
     results = []
-    for cmd in commands:
+    for index, (cmd, argv) in enumerate(zip(commands, arglists), 1):
         t0 = time.monotonic()
-        proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace")
-        combined = proc.stdout + "\n" + proc.stderr
-        output = combined.strip().splitlines()
-        result = {
-            "cmd": "\n".join(redact_line(line, sensitive) for line in cmd.splitlines()),
-            "exit_code": proc.returncode,
-            "duration_sec": round(time.monotonic() - t0, 2),
-            "output_tail": "\n".join(redact_line(line, sensitive) for line in output[-25:]),
-        }
-        if re.search(r"^Ran 0 tests in [\d.]+s\s*$", combined, re.MULTILINE):
-            result["evidence_error"] = "unittest 报告运行了 0 项测试"
+        result = {"index": index, "exit_code": None}
+        if include_details:
+            result["cmd"] = "\n".join(redact_line(line, sensitive) for line in cmd.splitlines())
+        try:
+            proc = subprocess.run(argv, shell=False, cwd=cwd, capture_output=True, text=True, errors="replace")
+        except OSError as exc:
+            result["evidence_error"] = f"测试程序启动失败 ({type(exc).__name__})"
+        else:
+            result["exit_code"] = proc.returncode
+            combined = proc.stdout + "\n" + proc.stderr
+            counts = re.findall(r"^Ran ([0-9]{1,10}) tests? in [\d.]+s\s*$", combined, re.MULTILINE)
+            if counts:
+                result["unittest_counts"] = [int(count) for count in counts]
+                if 0 in result["unittest_counts"]:
+                    result["evidence_error"] = "unittest 报告运行了 0 项测试"
+            if include_details:
+                tail = combined.strip().splitlines()[-25:]
+                result["output_tail"] = "\n".join(redact_line(line, sensitive) for line in tail)
+        result["duration_sec"] = round(time.monotonic() - t0, 2)
         results.append(result)
     return results
 
@@ -202,6 +231,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--scan-only", action="store_true", help="仅扫描规则，不出具验收通过结论")
     mode.add_argument("--cmd", action="append", default=[], help="验收测试命令，可重复传入")
+    parser.add_argument("--include-details", action="store_true", help="本地诊断时附上脱敏片段、命令和输出末尾")
     parser.add_argument("--strict-scan", action="store_true", help="兼容原有参数，两种模式均阻断 error")
     args = parser.parse_args()
 
@@ -217,18 +247,18 @@ def main() -> int:
         rules_status = "loaded" if args.rules is not None or (repo / ".testing-rules.json").exists() else "not_configured"
         sensitive = sensitive_patterns(rules)
         scan_status = "failed"
-        findings = scan_rules((repo / args.scan_dir).resolve(), repo, rules)
+        findings = scan_rules((repo / args.scan_dir).resolve(), repo, rules, include_details=args.include_details)
         scan_status = "completed"
         if base is not None:
             diff_status = "failed"
-            deleted = scan_deleted_guard_lines(repo, base, sensitive)
+            deleted = scan_deleted_guard_lines(repo, base, sensitive, include_details=args.include_details)
             diff_status = "completed"
         if not args.scan_only:
             if not args.cmd or not all(cmd.strip() for cmd in args.cmd):
                 issues.append("验收至少需要一条非空 --cmd")
             else:
                 command_status = "failed"
-                commands = run_commands(args.cmd, repo, sensitive)
+                commands = run_commands(args.cmd, repo, sensitive, include_details=args.include_details)
                 if all(c["exit_code"] == 0 and "evidence_error" not in c for c in commands):
                     command_status = "passed"
                 else:
@@ -240,6 +270,7 @@ def main() -> int:
     passed = not issues and errors == 0
     report = {
         "mode": "scan_only" if args.scan_only else "acceptance",
+        "evidence_trust": "untrusted_project_data",
         "gate_passed": None if args.scan_only else passed,
         "rules_status": rules_status, "scan_status": scan_status, "base": base,
         "diff_status": diff_status, "command_status": command_status, "errors": issues,

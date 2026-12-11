@@ -46,6 +46,7 @@ software-testing/
 │   └── test-report.md                # 证据导向测试报告模板（含风险热力图与删行复核表）
 ├── scripts/
 │   ├── detect_project.py             # 确定性项目画像探测与风险等级建议（仅依赖 Python 标准库）
+│   ├── repo_files.py                 # 仓库文件遍历与扫描范围限制
 │   ├── git_baseline.py               # 探测与验收共用的 Git 比较逻辑
 │   └── gate_check.py                 # 硬闸门：反作弊扫描 + 项目规则 + 删行检测 + 真实命令执行
 ├── examples/
@@ -89,10 +90,16 @@ mkdir -p ~/.claude/skills && ln -s ~/skills/software-testing ~/.claude/skills/so
 git clone https://github.com/23e-63/software-testing-skill.git .agents/skills/software-testing
 ```
 
-**方式 C：无 Git 环境下载 ZIP**
+**方式 C：按完整提交 SHA 下载 ZIP**
+
+安装或更新会从发布者仓库获取技能。需要可复现安装时，先核对提交和源文件，将选定的 40 位 SHA 写入环境变量 `SKILL_COMMIT`，再下载对应快照。
 
 ```bash
-curl -L https://github.com/23e-63/software-testing-skill/archive/refs/heads/main.zip -o software-testing-skill.zip && unzip software-testing-skill.zip
+if [[ ! ${SKILL_COMMIT:-} =~ ^[[:xdigit:]]{40}$ ]]; then
+  echo "请设置 SKILL_COMMIT 为已核对的 40 位提交 SHA" >&2
+  exit 1
+fi
+curl --fail --location "https://github.com/23e-63/software-testing-skill/archive/${SKILL_COMMIT}.zip" -o software-testing-skill.zip && unzip software-testing-skill.zip
 ```
 
 - 仓库主页：https://github.com/23e-63/software-testing-skill
@@ -120,11 +127,15 @@ python3 "$skill/scripts/gate_check.py" --repo "$repo" --base "$base" --cmd "pyte
 
 两种模式都用非零退出码报告失败，原有 `--strict-scan` 仍可传入。验收至少需要一条非空 `--cmd`，可以重复传入以逐条记录退出码；标准 `unittest` 摘要显示执行 0 项也会阻断。报告分别记录规则加载、扫描、比较和命令状态。`deleted_guard_lines` 包含全部待复核行，最终放行按 [放行标准](core/anti-cheating.md) 记录人工结论。
 
+`--cmd` 用 POSIX 引号拆分一个程序及其参数，直接启动子进程。包含空格的参数请加引号，多条测试使用重复的 `--cmd`。原先使用管道或重定向的流程应改为独立命令，或由已审阅的项目测试脚本实现。测试进程继承当前运行环境的权限；审查陌生项目时，在无生产凭据的隔离环境运行测试。
+
+默认报告保留规则、文件、行号、命令序号、退出码、耗时和可识别的 `unittest_counts`。调试可信项目时，可显式加 `--include-details` 查看脱敏的源码片段、命令文本和末尾输出。探测与闸门 JSON 中的 `evidence_trust` 表示项目内容仅供分析。使用调用方已知的命令填写验收报告。
+
 ### 3. 为具体项目接入自定义高危规则
 
 把 `examples/testing-rules.example.json` 复制到目标仓库根目录的 `.testing-rules.json`，按项目实际规范裁剪。默认文件缺省时照常使用内置规则，报告标为 `not_configured`。已有文件损坏、规则格式错误或显式指定的 `--rules` 路径不存在，都会阻断检查。
 
-每条规则需要唯一的 `id` 和逐行匹配的正则 `pattern`。`severity` 可取 `error`（默认）或 `warn`，`extensions` 和 `exclude_paths` 是可选字符串数组。凭据类规则设置 `"sensitive": true`，报告会遮蔽匹配的整行，包括同一行的其他违规、删行片段、命令和输出摘要。旧版示例的密钥规则也会脱敏。测试命令应使用虚构数据，避免把真实凭据直接写入日志。
+每条规则需要唯一的 `id` 和逐行匹配的正则 `pattern`。`severity` 可取 `error`（默认）或 `warn`，`extensions` 和 `exclude_paths` 是可选字符串数组。凭据类规则设置 `"sensitive": true`，详细模式会整行遮蔽命中内容，包括同一行的其他违规、删行片段、命令和输出摘要。常见密钥赋值与认证头具有内置遮蔽，兼容旧版示例。详细模式仍可能包含无标识的敏感值，仅在适合查看原始项目数据的环境使用。
 
 ### 4. 运行本仓库自测
 
